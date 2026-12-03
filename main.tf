@@ -1,5 +1,5 @@
 ##
-# (c) 2021-2025
+# (c) 2021-2026
 #     Cloud Ops Works LLC - https://cloudops.works/
 #     Find us on:
 #       GitHub: https://github.com/cloudopsworks
@@ -62,7 +62,7 @@ data "aws_s3_bucket" "ssm_session_manager_logs_bucket" {
 }
 
 module "blueprint" {
-  source               = "git::https://github.com/cloudopsworks/terraform-module-aws-iam-roles-policies.git//?ref=v1.2.0"
+  source               = "git::https://github.com/cloudopsworks/terraform-module-aws-iam-roles-policies.git//?ref=v1.2.6"
   is_hub               = var.is_hub
   spoke_def            = var.spoke_def
   org                  = var.org
