@@ -3,8 +3,7 @@
   ** 
   ** This file was automatically generated. 
   ** 1) Make all changes to `README.yaml` 
-  ** 2) Run `make init` (you only need to do this once)
-  ** 3) Run`make readme` to rebuild this file. 
+  ** 2) Run `tronador readme build` to rebuild this file.
   -->
 [![README Header][readme_header_img]][readme_header_link]
 
@@ -12,10 +11,10 @@
 
 # Terraform AWS Pipeline Blueprint Setup Module
 
+ [![Latest Release](https://img.shields.io/github/release/cloudopsworks/terraform-module-aws-pipeline-blueprint.svg?style=for-the-badge)](https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint/releases/latest) [![Last Updated](https://img.shields.io/github/last-commit/cloudopsworks/terraform-module-aws-pipeline-blueprint.svg?style=for-the-badge)](https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint/commits)
 
 
-
-A comprehensive Terraform module designed to automate the setup of AWS pipeline blueprints. This module streamlines the creation of IAM roles, policies, and users for various services including EKS, ArgoCD, Elastic Beanstalk, Lambda, DNS Manager, and SSM Session Manager, following security best practices and organizational standards.
+A Terraform module that sets up the IAM identities a CI/CD pipeline needs in an AWS account. It creates the publisher roles, managed policies, service-linked roles and, on the HUB account, the IAM groups for the pipeline users. It covers EKS, ArgoCD, Hoop, Elastic Beanstalk, Lambda, S3 static content, Device Farm, DMS, DNS management and SSM Session Manager.
 
 
 ---
@@ -45,15 +44,30 @@ We have [*lots of terraform modules*][terraform_modules] that are Open Source an
 
 ## Introduction
 
-The Terraform AWS Pipeline Blueprint Setup Module provides a standardized way to deploy infrastructure roles and permissions across AWS accounts. It supports both Hub and Spoke configurations, allowing for centralized management of deployment identities and localized resource permissions.
+The module gives every account in a Hub and Spoke landing zone the same set of deployment roles. The pipeline users live in the HUB account; each spoke trusts them through role trust policies.
 
-Key capabilities include:
-- Hub and Spoke architecture support
-- IAM role and group management for CI/CD publishers (Preview, Build, Terraform)
-- Integration with ArgoCD and EKS for Kubernetes deployments
-- Support for Elastic Beanstalk and Lambda application environments
-- DNS Management and SSM Session Manager security configurations
-- Database Migration Service (DMS) and Device Farm role setup
+| Account | What the module creates |
+|---------|-------------------------|
+| HUB (`is_hub: true`) | Publisher roles, IAM groups for the pipeline users (`groups`), the ArgoCD role for the EKS service accounts, and the DNS manager role |
+| Spoke (`is_hub: false`) | Publisher roles trusted by the HUB users (`usernames.account_id`), an ArgoCD role trusted by the HUB ArgoCD roles, and an AssumeRole grant to the HUB DNS manager role |
+
+Each role is created only when its inputs are set:
+
+| Role | Created when |
+|------|--------------|
+| EKS preview publisher, build publisher | Always |
+| EKS publisher | `eks.enabled: true` |
+| ArgoCD management (HUB) | `is_hub: true` and `eks.enabled: true` |
+| ArgoCD management (spoke) | `is_hub: false` and `argocd.role_arns` is not empty |
+| Hoop agent | `eks.enabled: true` and `hoop.enabled: true` |
+| Lambda publisher | `lambda_bucket_name` is set |
+| Elastic Beanstalk publisher | `beanstalk.bucket_name` and `beanstalk.service_role_name` are set |
+| S3 static content publisher | Always. `s3.enabled` is currently not honored |
+| DNS manager | `is_hub: true` and `dns_manager.enabled: true` |
+| DMS secrets reader and data migrations | `dms_enabled: true` |
+| Device Farm publisher | `device_farm_enabled: true` |
+
+Roles that reference IAM users, S3 buckets, EKS clusters or the Beanstalk service role look them up with data sources, so those resources must already exist.
 
 ## Usage
 
@@ -62,178 +76,272 @@ Key capabilities include:
 Instead pin to the release tag (e.g. `?ref=vX.Y.Z`) of one of our [latest releases](https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint/releases).
 
 
-To use this module in your Terragrunt configuration, define the inputs in your `terragrunt.hcl` file.
+### Scaffold a deployment with Terragrunt
 
-### Terragrunt Usage Example
+The module ships a [Terragrunt scaffold](https://docs.terragrunt.com/reference/cli/commands/scaffold) template in `.boilerplate/`. It generates `terragrunt.hcl`, `inputs.yaml` and `local-tags.json` in the current directory.
+
+```sh
+# 1. Create and enter the target deployment directory
+mkdir -p <environment>/<region>/<spoke>/pipeline-blueprint
+cd <environment>/<region>/<spoke>/pipeline-blueprint
+
+# 2. Scaffold the module (do NOT use --working-dir)
+terragrunt scaffold github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint
+
+# 3. Edit inputs.yaml with deployment-specific values
+#    (all keys and comments are pre-populated from .boilerplate/inputs.yaml)
+vi inputs.yaml
+
+# 4. Apply
+terragrunt apply
+```
+
+The scaffold asks for two values:
+
+| Prompt | Type | Default | Use |
+|--------|------|---------|-----|
+| `is_hub` | bool | `false` | Set to `true` in the HUB account |
+| `tags` | map | `{}` | Written to `local-tags.json` and merged into all resource tags |
+
+### Generated `inputs.yaml`
+
+`org` comes from `env-inputs.yaml`, `spoke_def` from `spoke-inputs.yaml`, `is_hub` from the scaffold prompt, and `extra_tags` from the merged tag files. Everything else is set in `inputs.yaml`:
+
+```yaml
+## Module configuration for the AWS pipeline blueprint.
+# Uncomment the keys you need. Keys left commented use the module defaults.
+# The org, is_hub, spoke_def and extra_tags inputs come from the Terragrunt hierarchy and are not set here.
+#
+## IAM users trusted by the publisher roles.
+# When account_id is empty the users are looked up in the current account,
+# otherwise the role trust policies point to the users in the given account (the HUB account).
+#
+# usernames:                                          # (Optional) IAM user names trusted by the publisher roles. Default: {}.
+  # account_id: ""                                    # (Optional) AWS account ID that owns the users; empty means the current account. Default: "".
+  # preview_publisher: "eks-preview-publisher"        # (Optional) User assuming the EKS preview publisher role. Default: "eks-preview-publisher".
+  # terraform: "terraform-access"                     # (Optional) User assuming the Terraform, EKS, Lambda, Beanstalk, Device Farm and S3 publisher roles. Default: "terraform-access".
+  # build_publisher: "build-publisher"                # (Optional) User assuming the build publisher role. Default: "build-publisher".
+
+## Lambda publisher role.
+# Setting a bucket name creates the Lambda publisher role with access to that existing S3 bucket.
+#
+# lambda_bucket_name: ""                              # (Optional) Existing S3 bucket holding Lambda deployment packages; empty skips the Lambda publisher role. Default: "".
+
+# apideploy_bucket_name: ""                           # (Optional) Existing S3 bucket for API Gateway deployment artifacts. Default: "".
+
+## Elastic Beanstalk publisher role.
+# The role is created only when both bucket_name and service_role_name are set.
+#
+# beanstalk:                                          # (Optional) Elastic Beanstalk publisher settings. Default: {}.
+  # bucket_name: ""                                   # (Optional) Existing S3 bucket for Beanstalk application versions; empty skips the role. Default: "".
+  # service_role_name: "aws-elasticbeanstalk-service-role" # (Optional) Existing Beanstalk service role name. Default: "aws-elasticbeanstalk-service-role".
+  # additional_buckets: []                            # (Optional) Extra S3 bucket names the publisher can access. Default: [].
+  # additional_pass_roles: []                         # (Optional) Extra IAM role ARNs the publisher can pass to Beanstalk. Default: [].
+
+## ArgoCD management roles.
+# On the HUB with eks.enabled, a role is created for the ArgoCD service accounts (IRSA).
+# On a spoke, a role is created when role_arns lists the HUB ArgoCD roles allowed to assume it.
+#
+# argocd:                                             # (Optional) ArgoCD role settings. Default: {}.
+  # namespace: "argocd"                               # (Optional) Kubernetes namespace where ArgoCD runs. Default: "argocd".
+  # cluster_name: ""                                  # (Optional) EKS cluster name hosting ArgoCD. Default: "".
+  # controller_serviceaccount_name: "argocd-application-controller" # (Optional) ArgoCD application controller service account. Default: "argocd-application-controller".
+  # server_serviceaccount_name: "argocd-server"       # (Optional) ArgoCD server service account. Default: "argocd-server".
+  # role_arns: []                                     # (Optional) HUB ArgoCD role ARNs trusted by the spoke role. Default: [].
+
+## DNS manager role.
+# On the HUB, enabled creates the DNS manager role trusted by role_arns.
+# On a spoke, role_arns grants AssumeRole to the HUB DNS manager role.
+#
+# dns_manager:                                        # (Optional) DNS manager settings. Default: {}.
+  # enabled: false                                    # (Optional) Create the DNS manager role on the HUB. Default: false.
+  # role_arns: []                                     # (Optional) Role ARNs for the DNS manager trust or AssumeRole grant. Default: [].
+
+## SSM Session Manager encryption policy.
+# Setting logs_bucket_name creates a policy granting access to the logs bucket and the KMS key.
+#
+# ssm_session_manager:                                # (Optional) SSM Session Manager settings. Default: {}.
+  # logs_bucket_name: ""                              # (Optional) Existing S3 bucket for session logs; empty skips the policy. Default: "".
+  # kms_key_arn: ""                                   # (Optional) KMS key ARN used to encrypt sessions. Default: "".
+
+# dms_enabled: false                                  # (Optional) Create the DMS secrets reader and data migrations roles. Default: false.
+
+## EKS publisher role.
+# enabled creates the EKS publisher role; it is also required for the HUB ArgoCD and Hoop roles.
+# Each cluster in the list must exist and have an IAM OIDC provider.
+#
+# eks:                                                # (Optional) EKS settings. Default: {}.
+  # enabled: false                                    # (Optional) Create the EKS publisher role. Default: false.
+  # clusters:                                         # (Optional) EKS clusters the roles are bound to. Default: [].
+    # - name: "my-cluster"                            # (Required) EKS cluster name.
+      # excluded: false                               # (Optional) Exclude this cluster. Default: false.
+
+# s3:                                                 # (Optional) S3 static content publisher settings. Default: {}.
+  # enabled: false                                    # (Optional) Intended switch for the S3 static content publisher role; currently not honored, the role is always created. Default: false.
+
+## Hoop agent role.
+# Created only when both eks.enabled and hoop.enabled are true.
+#
+# hoop:                                               # (Optional) Hoop agent settings. Default: {}.
+  # enabled: false                                    # (Optional) Create the Hoop agent role. Default: false.
+  # namespace: "hoopagent"                            # (Optional) Kubernetes namespace of the Hoop agent. Default: "hoopagent".
+  # serviceaccount_name: "hoopagent"                  # (Optional) Hoop agent service account. Default: "hoopagent".
+
+# secrets_manager_arns: []                            # (Optional) Secrets Manager secret ARNs readable by the database secrets policy; empty skips it. Default: [].
+
+# lambda_pass_role_arns: []                           # (Optional) IAM role ARNs the Lambda publisher can pass to functions. Default: [].
+
+# service_linked_roles: []                            # (Optional) AWS service names to create service-linked roles for, e.g. "elasticbeanstalk.amazonaws.com". Default: [].
+
+## IAM groups for the publisher users.
+# Created on the HUB only. Each group is allowed to assume the listed roles in the listed accounts.
+#
+# groups:                                             # (Optional) Publisher group settings. Default: {}.
+  # preview_publisher:                                # (Optional) Preview publisher group. Default: name "eks-preview-publisher", no roles.
+    # name: "eks-preview-publisher"                   # (Required) Group name.
+    # roles:                                          # (Required) Roles the group can assume.
+      # - account_id: "123456789012"                  # (Required) AWS account ID of the roles.
+        # role_names: ["role1"]                       # (Required) Role names in that account.
+  # terraform:                                        # (Optional) Terraform access group. Default: name "terraform-access", no roles.
+    # name: "terraform-access"                        # (Required) Group name.
+    # roles:                                          # (Required) Roles the group can assume.
+      # - account_id: "123456789012"                  # (Required) AWS account ID of the roles.
+        # role_names: ["role1"]                       # (Required) Role names in that account.
+  # build_publisher:                                  # (Optional) Build publisher group. Default: name "terraform-access", no roles.
+    # name: "build-publisher"                         # (Required) Group name.
+    # roles:                                          # (Required) Roles the group can assume.
+      # - account_id: "123456789012"                  # (Required) AWS account ID of the roles.
+        # role_names: ["role1"]                       # (Required) Role names in that account.
+
+# device_farm_enabled: false                          # (Optional) Create the Device Farm publisher role. Default: false.
+```
+
+### Generated `terragrunt.hcl`
+
+The scaffold loads `inputs.yaml` as `local.local_vars` and maps each optional variable to it, falling back to the module default:
+
 ```hcl
+locals {
+  local_vars  = yamldecode(file("./inputs.yaml"))
+  spoke_vars  = yamldecode(file(find_in_parent_folders("spoke-inputs.yaml")))
+  region_vars = yamldecode(file(find_in_parent_folders("region-inputs.yaml")))
+  env_vars    = yamldecode(file(find_in_parent_folders("env-inputs.yaml")))
+  global_vars = yamldecode(file(find_in_parent_folders("global-inputs.yaml")))
+
+  local_tags  = jsondecode(file("./local-tags.json"))
+  spoke_tags  = jsondecode(file(find_in_parent_folders("spoke-tags.json")))
+  region_tags = jsondecode(file(find_in_parent_folders("region-tags.json")))
+  env_tags    = jsondecode(file(find_in_parent_folders("env-tags.json")))
+  global_tags = jsondecode(file(find_in_parent_folders("global-tags.json")))
+
+  tags = merge(
+    local.global_tags,
+    local.env_tags,
+    local.region_tags,
+    local.spoke_tags,
+    local.local_tags
+  )
+}
+
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
 terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint.git?ref=v1.0.0"
+  source = "git::https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint.git//?ref=vX.Y.Z"
 }
 
 inputs = {
-  org = {
-    organization_name = "my-org"         # (Required) Organization name
-    organization_unit = "platform"       # (Required) Organization unit
-    environment_type  = "prod"           # (Required) Environment type (prod, nonprod, sandbox)
-    environment_name  = "production"     # (Required) Environment name
-  }
-  is_hub    = true                       # (Optional) Whether this is a HUB account. Default: false
-  spoke_def = "001"                      # (Optional) Spoke ID. Default: "001"
-  
-  # Add other configurations as needed
+  is_hub                = false
+  org                   = local.env_vars.org
+  spoke_def             = local.spoke_vars.spoke
+  apideploy_bucket_name = try(local.local_vars.apideploy_bucket_name, "")
+  argocd                = try(local.local_vars.argocd, {})
+  beanstalk             = try(local.local_vars.beanstalk, {})
+  device_farm_enabled   = try(local.local_vars.device_farm_enabled, false)
+  dms_enabled           = try(local.local_vars.dms_enabled, false)
+  dns_manager           = try(local.local_vars.dns_manager, {})
+  eks                   = try(local.local_vars.eks, {})
+  groups                = try(local.local_vars.groups, {})
+  hoop                  = try(local.local_vars.hoop, {})
+  lambda_bucket_name    = try(local.local_vars.lambda_bucket_name, "")
+  lambda_pass_role_arns = try(local.local_vars.lambda_pass_role_arns, [])
+  s3                    = try(local.local_vars.s3, {})
+  secrets_manager_arns  = try(local.local_vars.secrets_manager_arns, [])
+  service_linked_roles  = try(local.local_vars.service_linked_roles, [])
+  ssm_session_manager   = try(local.local_vars.ssm_session_manager, { kms_key_arn = "", logs_bucket_name = "" })
+  usernames             = try(local.local_vars.usernames, {})
+  extra_tags            = local.tags
 }
 ```
 
-### Variables Documentation
-Below is the full documentation for the variables in YAML format:
-
-```yaml
-is_hub: false                      # (Optional) Is this a hub or spoke configuration? Default: false
-spoke_def: "001"                   # (Optional) Spoke ID Number, must be a 3 digit number. Default: "001"
-org:                               # (Required) Organization details.
-  organization_name: "my-org"      # (Required) Organization name.
-  organization_unit: "my-unit"     # (Required) Organization unit.
-  environment_type: "prod"         # (Required) Environment type (e.g. prod, staging).
-  environment_name: "production"   # (Required) Environment name.
-extra_tags: {}                     # (Optional) Extra tags to add to the resources. Default: {}
-usernames:
-  account_id: ""                   # (Optional) The AWS account ID. Default: ""
-  preview_publisher: "eks-preview-publisher" # (Optional) The username for the preview publisher. Default: "eks-preview-publisher"
-  terraform: "terraform-access"    # (Optional) The username for Terraform access. Default: "terraform-access"
-  build_publisher: "build-publisher" # (Optional) The username for the build publisher. Default: "build-publisher"
-lambda_bucket_name: ""             # (Optional) The name of the S3 bucket for Lambda functions. Default: ""
-apideploy_bucket_name: ""          # (Optional) The name of the S3 bucket for API deployment Lambda functions. Default: ""
-beanstalk:
-  bucket_name: ""                  # (Optional) Elastic Beanstalk bucket name. Default: ""
-  service_role_name: "aws-elasticbeanstalk-service-role" # (Optional) Elastic Beanstalk service role name. Default: "aws-elasticbeanstalk-service-role"
-  additional_buckets: []           # (Optional) List of additional S3 buckets for Beanstalk. Default: []
-  additional_pass_roles: []        # (Optional) List of additional IAM roles to pass to Beanstalk. Default: []
-argocd:
-  namespace: "argocd"              # (Optional) ArgoCD namespace. Default: "argocd"
-  cluster_name: ""                 # (Optional) ArgoCD cluster name. Default: ""
-  controller_serviceaccount_name: "argocd-application-controller" # (Optional) ArgoCD controller service account name. Default: "argocd-application-controller"
-  server_serviceaccount_name: "argocd-server" # (Optional) ArgoCD server service account name. Default: "argocd-server"
-  role_arns: []                    # (Optional) List of role ARNs for ArgoCD. Default: []
-dns_manager:
-  enabled: false                   # (Optional) Enable DNS Manager. Default: false
-  role_arns: []                    # (Optional) List of role ARNs for DNS Manager. Default: []
-ssm_session_manager:
-  logs_bucket_name: ""             # (Optional) S3 bucket name for SSM Session Manager logs. Default: ""
-  kms_key_arn: ""                  # (Optional) KMS key ARN for SSM Session Manager. Default: ""
-dms_enabled: false                 # (Optional) Flag to enable DMS (Database Migration Service) resources. Default: false
-eks:
-  enabled: false                   # (Optional) Enable EKS cluster configuration. Default: false
-  clusters:                        # (Optional) List of EKS clusters configuration. Default: []
-    - name: "my-cluster"           # (Required) EKS cluster name.
-      excluded: false              # (Optional) Exclude this cluster. Default: false
-hoop:
-  enabled: false                   # (Optional) Enable Hoop configuration. Default: false
-  namespace: "hoopagent"           # (Optional) Hoop namespace. Default: "hoopagent"
-  serviceaccount_name: "hoopagent" # (Optional) Hoop service account name. Default: "hoopagent"
-secrets_manager_arns: []           # (Optional) A list of ARNs for Secrets Manager secrets. Default: []
-lambda_pass_role_arns: []          # (Optional) A list of ARNs for Lambda pass roles. Default: []
-service_linked_roles: []           # (Optional) A list of service-linked roles to create. Default: []
-groups:
-  preview_publisher:               # (Optional) Preview publisher group settings.
-    name: "eks-preview-publisher"  # (Required) Group name.
-    roles:                         # (Required) List of roles for the group.
-      - account_id: "123456789012" # (Required) AWS Account ID.
-        role_names: ["role1"]      # (Required) List of role names.
-  terraform:                       # (Optional) Terraform access group settings.
-    name: "terraform-access"       # (Required) Group name.
-    roles:                         # (Required) List of roles for the group.
-      - account_id: "123456789012" # (Required) AWS Account ID.
-        role_names: ["role1"]      # (Required) List of role names.
-  build_publisher:                 # (Optional) Build publisher group settings.
-    name: "terraform-access"       # (Required) Group name.
-    roles:                         # (Required) List of roles for the group.
-      - account_id: "123456789012" # (Required) AWS Account ID.
-        role_names: ["role1"]      # (Required) List of role names.
-device_farm_enabled: false         # (Optional) Flag to enable Device Farm resources. Default: false
-```
+Scaffold fills in the source URL and `ref` it was run against.
 
 ## Quick Start
 
-1. Ensure you have Terraform (v1.3+) and Terragrunt (v0.38+) installed.
-2. Create a `terragrunt.hcl` file in your environment directory.
-3. Configure the `org` variable and any service-specific variables (EKS, ArgoCD, Beanstalk, etc.).
-4. Run `terragrunt init` to initialize the module.
-5. Run `terragrunt plan` to review the infrastructure changes.
-6. Run `terragrunt apply` to deploy the blueprint.
+1. Install OpenTofu (or Terraform) and Terragrunt, and make sure the Terragrunt hierarchy provides `root.hcl`, `global-inputs.yaml`, `env-inputs.yaml`, `region-inputs.yaml`, `spoke-inputs.yaml` and the matching `*-tags.json` files.
+2. Create the deployment directory and run `terragrunt scaffold github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint` inside it.
+3. Answer the `is_hub` and `tags` prompts.
+4. Uncomment and set the keys you need in `inputs.yaml`.
+5. Run `terragrunt plan` to review the roles and policies.
+6. Run `terragrunt apply`.
 
 
 ## Examples
 
-### HUB Account Setup
-```hcl
-# terragrunt.hcl
-include "root" {
-  path = find_in_parent_folders()
-}
+### HUB account: pipeline users, groups and EKS with ArgoCD
 
-terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint.git?ref=v1.0.0"
-}
+Scaffold with `is_hub = true`, then set `inputs.yaml`:
 
-inputs = {
-  is_hub = true
-  org = {
-    organization_name = "cloudopsworks"
-    organization_unit = "platform"
-    environment_type  = "prod"
-    environment_name  = "production"
-  }
-  usernames = {
-    account_id = "123456789012"
-  }
-  groups = {
-    terraform = {
-      name = "terraform-access"
-      roles = [
-        {
-          account_id = "123456789012"
-          role_names = ["AdministratorAccess"]
-        }
-      ]
-    }
-  }
-}
+```yaml
+groups:
+  terraform:
+    name: "terraform-access"
+    roles:
+      - account_id: "111111111111"
+        role_names: ["terraform-access-role"]
+      - account_id: "222222222222"
+        role_names: ["terraform-access-role"]
+  build_publisher:
+    name: "build-publisher"
+    roles:
+      - account_id: "222222222222"
+        role_names: ["build-publisher-role"]
+eks:
+  enabled: true
+  clusters:
+    - name: "hub-cluster-1"
+argocd:
+  namespace: "argocd"
+  cluster_name: "hub-cluster-1"
+dns_manager:
+  enabled: true
+  role_arns:
+    - "arn:aws:iam::222222222222:role/terraform-access-role"
 ```
 
-### Spoke Account Setup with EKS and ArgoCD
-```hcl
-# terragrunt.hcl
-include "root" {
-  path = find_in_parent_folders()
-}
+### Spoke account: EKS, ArgoCD and Lambda publishers
 
-terraform {
-  source = "git::https://github.com/cloudopsworks/terraform-module-aws-pipeline-blueprint.git?ref=v1.0.0"
-}
+Scaffold with `is_hub = false`, then set `inputs.yaml`. `usernames.account_id` points the trust policies at the users in the HUB account:
 
-inputs = {
-  is_hub    = false
-  spoke_def = "002"
-  org = {
-    organization_name = "cloudopsworks"
-    organization_unit = "engineering"
-    environment_type  = "nonprod"
-    environment_name  = "staging"
-  }
-  eks = {
-    enabled = true
-    clusters = [
-      {
-        name     = "staging-cluster-1"
-        excluded = false
-      }
-    ]
-  }
-  argocd = {
-    namespace    = "argocd"
-    cluster_name = "staging-cluster-1"
-  }
-}
+```yaml
+usernames:
+  account_id: "111111111111"
+eks:
+  enabled: true
+  clusters:
+    - name: "staging-cluster-1"
+argocd:
+  role_arns:
+    - "arn:aws:iam::111111111111:role/argocd-management-role"
+lambda_bucket_name: "my-org-staging-lambda-artifacts"
+lambda_pass_role_arns:
+  - "arn:aws:iam::222222222222:role/my-lambda-execution-role"
+dns_manager:
+  role_arns:
+    - "arn:aws:iam::111111111111:role/dns-manager-role"
+service_linked_roles:
+  - "elasticbeanstalk.amazonaws.com"
 ```
 
 
@@ -253,28 +361,28 @@ Available targets:
 ## Requirements
 
 | Name | Version |
-|------|---------|
+| ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.3 |
-| <a name="requirement_aws"></a> [aws](#requirement\_aws) | ~> 6.4 |
+| <a name="requirement_aws"></a> [aws](#requirement\_aws) | ~> 6.35 |
 
 ## Providers
 
 | Name | Version |
-|------|---------|
-| <a name="provider_aws"></a> [aws](#provider\_aws) | ~> 6.4 |
+| ---- | ------- |
+| <a name="provider_aws"></a> [aws](#provider\_aws) | 6.74.0 |
 
 ## Modules
 
 | Name | Source | Version |
-|------|--------|---------|
+| ---- | ------ | ------- |
 | <a name="module_blueprint"></a> [blueprint](#module\_blueprint) | git::https://github.com/cloudopsworks/terraform-module-aws-iam-roles-policies.git// | v1.2.0 |
 | <a name="module_blueprint-users"></a> [blueprint-users](#module\_blueprint-users) | git::https://github.com/cloudopsworks/terraform-module-aws-iam-user-groups.git// | v1.3.1 |
-| <a name="module_tags"></a> [tags](#module\_tags) | cloudopsworks/tags/local | 1.0.9 |
+| <a name="module_tags"></a> [tags](#module\_tags) | cloudopsworks/tags/local | 1.0.10 |
 
 ## Resources
 
 | Name | Type |
-|------|------|
+| ---- | ---- |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
 | [aws_eks_cluster.eks_cluster](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/eks_cluster) | data source |
 | [aws_iam_openid_connect_provider.eks_cluster](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_openid_connect_provider) | data source |
@@ -291,35 +399,35 @@ Available targets:
 ## Inputs
 
 | Name | Description | Type | Default | Required |
-|------|-------------|------|---------|:--------:|
-| <a name="input_apideploy_bucket_name"></a> [apideploy\_bucket\_name](#input\_apideploy\_bucket\_name) | The name of the S3 bucket for API deployment Lambda functions | `string` | `""` | no |
-| <a name="input_argocd"></a> [argocd](#input\_argocd) | ArgoCD configuration | <pre>object({<br/>    namespace                      = optional(string, "argocd")<br/>    cluster_name                   = optional(string, "")<br/>    controller_serviceaccount_name = optional(string, "argocd-application-controller")<br/>    server_serviceaccount_name     = optional(string, "argocd-server")<br/>    role_arns                      = optional(list(string), [])<br/>  })</pre> | `{}` | no |
-| <a name="input_beanstalk"></a> [beanstalk](#input\_beanstalk) | Elastic Beanstalk configuration | <pre>object({<br/>    bucket_name           = optional(string, "")<br/>    service_role_name     = optional(string, "aws-elasticbeanstalk-service-role")<br/>    additional_buckets    = optional(list(string), [])<br/>    additional_pass_roles = optional(list(string), [])<br/>  })</pre> | `{}` | no |
-| <a name="input_device_farm_enabled"></a> [device\_farm\_enabled](#input\_device\_farm\_enabled) | Flag to enable Device Farm resources | `bool` | `false` | no |
-| <a name="input_dms_enabled"></a> [dms\_enabled](#input\_dms\_enabled) | Flag to enable DMS (Database Migration Service) resources | `bool` | `false` | no |
-| <a name="input_dns_manager"></a> [dns\_manager](#input\_dns\_manager) | DNS Manager configuration | <pre>object({<br/>    enabled   = optional(bool, false)<br/>    role_arns = optional(list(string), [])<br/>  })</pre> | `{}` | no |
-| <a name="input_eks"></a> [eks](#input\_eks) | The EKS cluster configuration | <pre>object({<br/>    enabled = optional(bool, false)<br/>    clusters = optional(list(<br/>      object({<br/>        name     = string<br/>        excluded = optional(bool, false)<br/>      })<br/>    ), [])<br/>  })</pre> | `{}` | no |
+| ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_apideploy_bucket_name"></a> [apideploy\_bucket\_name](#input\_apideploy\_bucket\_name) | (Optional) Existing S3 bucket for API Gateway deployment artifacts. Default: "". | `string` | `""` | no |
+| <a name="input_argocd"></a> [argocd](#input\_argocd) | (Optional) ArgoCD role settings. Default: {}. | <pre>object({<br/>    namespace                      = optional(string, "argocd")<br/>    cluster_name                   = optional(string, "")<br/>    controller_serviceaccount_name = optional(string, "argocd-application-controller")<br/>    server_serviceaccount_name     = optional(string, "argocd-server")<br/>    role_arns                      = optional(list(string), [])<br/>  })</pre> | `{}` | no |
+| <a name="input_beanstalk"></a> [beanstalk](#input\_beanstalk) | (Optional) Elastic Beanstalk publisher settings. Default: {}. | <pre>object({<br/>    bucket_name           = optional(string, "")<br/>    service_role_name     = optional(string, "aws-elasticbeanstalk-service-role")<br/>    additional_buckets    = optional(list(string), [])<br/>    additional_pass_roles = optional(list(string), [])<br/>  })</pre> | `{}` | no |
+| <a name="input_device_farm_enabled"></a> [device\_farm\_enabled](#input\_device\_farm\_enabled) | (Optional) Create the Device Farm publisher role. Default: false. | `bool` | `false` | no |
+| <a name="input_dms_enabled"></a> [dms\_enabled](#input\_dms\_enabled) | (Optional) Create the DMS (Database Migration Service) roles. Default: false. | `bool` | `false` | no |
+| <a name="input_dns_manager"></a> [dns\_manager](#input\_dns\_manager) | (Optional) DNS manager settings. Default: {}. | <pre>object({<br/>    enabled   = optional(bool, false)<br/>    role_arns = optional(list(string), [])<br/>  })</pre> | `{}` | no |
+| <a name="input_eks"></a> [eks](#input\_eks) | (Optional) EKS settings. Default: {}. | <pre>object({<br/>    enabled = optional(bool, false)<br/>    clusters = optional(list(<br/>      object({<br/>        name     = string<br/>        excluded = optional(bool, false)<br/>      })<br/>    ), [])<br/>  })</pre> | `{}` | no |
 | <a name="input_extra_tags"></a> [extra\_tags](#input\_extra\_tags) | Extra tags to add to the resources | `map(string)` | `{}` | no |
-| <a name="input_groups"></a> [groups](#input\_groups) | Group Settings configuration | <pre>object({<br/>    preview_publisher = optional(object({<br/>      name = string<br/>      roles = list(object({<br/>        account_id = string<br/>        role_names = list(string)<br/>      }))<br/>      }), {<br/>      name  = "eks-preview-publisher"<br/>      roles = []<br/>    })<br/>    terraform = optional(object({<br/>      name = string<br/>      roles = list(object({<br/>        account_id = string<br/>        role_names = list(string)<br/>      }))<br/>      }), {<br/>      name  = "terraform-access"<br/>      roles = []<br/>    })<br/>    build_publisher = optional(object({<br/>      name = string<br/>      roles = list(object({<br/>        account_id = string<br/>        role_names = list(string)<br/>      }))<br/>      }), {<br/>      name  = "terraform-access"<br/>      roles = []<br/>    })<br/>  })</pre> | `{}` | no |
-| <a name="input_hoop"></a> [hoop](#input\_hoop) | The Hoop configuration | <pre>object({<br/>    enabled             = optional(bool, false)<br/>    namespace           = optional(string, "hoopagent")<br/>    serviceaccount_name = optional(string, "hoopagent")<br/>  })</pre> | `{}` | no |
+| <a name="input_groups"></a> [groups](#input\_groups) | (Optional) Publisher group settings, applied on the HUB only. Default: {}. | <pre>object({<br/>    preview_publisher = optional(object({<br/>      name = string<br/>      roles = list(object({<br/>        account_id = string<br/>        role_names = list(string)<br/>      }))<br/>      }), {<br/>      name  = "eks-preview-publisher"<br/>      roles = []<br/>    })<br/>    terraform = optional(object({<br/>      name = string<br/>      roles = list(object({<br/>        account_id = string<br/>        role_names = list(string)<br/>      }))<br/>      }), {<br/>      name  = "terraform-access"<br/>      roles = []<br/>    })<br/>    build_publisher = optional(object({<br/>      name = string<br/>      roles = list(object({<br/>        account_id = string<br/>        role_names = list(string)<br/>      }))<br/>      }), {<br/>      name  = "terraform-access"<br/>      roles = []<br/>    })<br/>  })</pre> | `{}` | no |
+| <a name="input_hoop"></a> [hoop](#input\_hoop) | (Optional) Hoop agent settings. Default: {}. | <pre>object({<br/>    enabled             = optional(bool, false)<br/>    namespace           = optional(string, "hoopagent")<br/>    serviceaccount_name = optional(string, "hoopagent")<br/>  })</pre> | `{}` | no |
 | <a name="input_is_hub"></a> [is\_hub](#input\_is\_hub) | Is this a hub or spoke configuration? | `bool` | `false` | no |
-| <a name="input_lambda_bucket_name"></a> [lambda\_bucket\_name](#input\_lambda\_bucket\_name) | The name of the S3 bucket for Lambda functions | `string` | `""` | no |
-| <a name="input_lambda_pass_role_arns"></a> [lambda\_pass\_role\_arns](#input\_lambda\_pass\_role\_arns) | A list of ARNs for Lambda pass roles | `list(string)` | `[]` | no |
+| <a name="input_lambda_bucket_name"></a> [lambda\_bucket\_name](#input\_lambda\_bucket\_name) | (Optional) Existing S3 bucket for Lambda deployment packages; empty skips the Lambda publisher role. Default: "". | `string` | `""` | no |
+| <a name="input_lambda_pass_role_arns"></a> [lambda\_pass\_role\_arns](#input\_lambda\_pass\_role\_arns) | (Optional) IAM role ARNs the Lambda publisher can pass. Default: []. | `list(string)` | `[]` | no |
 | <a name="input_org"></a> [org](#input\_org) | Organization details | <pre>object({<br/>    organization_name = string<br/>    organization_unit = string<br/>    environment_type  = string<br/>    environment_name  = string<br/>  })</pre> | n/a | yes |
-| <a name="input_s3"></a> [s3](#input\_s3) | The S3 configuration | <pre>object({<br/>    enabled = optional(bool, false)<br/>  })</pre> | `{}` | no |
-| <a name="input_secrets_manager_arns"></a> [secrets\_manager\_arns](#input\_secrets\_manager\_arns) | A list of ARNs for Secrets Manager secrets | `list(string)` | `[]` | no |
-| <a name="input_service_linked_roles"></a> [service\_linked\_roles](#input\_service\_linked\_roles) | A list of service-linked roles to create | `list(string)` | `[]` | no |
+| <a name="input_s3"></a> [s3](#input\_s3) | (Optional) S3 static content publisher settings. Default: {}. | <pre>object({<br/>    enabled = optional(bool, false)<br/>  })</pre> | `{}` | no |
+| <a name="input_secrets_manager_arns"></a> [secrets\_manager\_arns](#input\_secrets\_manager\_arns) | (Optional) Secrets Manager secret ARNs for the database secrets policy. Default: []. | `list(string)` | `[]` | no |
+| <a name="input_service_linked_roles"></a> [service\_linked\_roles](#input\_service\_linked\_roles) | (Optional) AWS service names to create service-linked roles for. Default: []. | `list(string)` | `[]` | no |
 | <a name="input_spoke_def"></a> [spoke\_def](#input\_spoke\_def) | Spoke ID Number, must be a 3 digit number | `string` | `"001"` | no |
-| <a name="input_ssm_session_manager"></a> [ssm\_session\_manager](#input\_ssm\_session\_manager) | SSM Session Manager configuration | <pre>object({<br/>    logs_bucket_name = optional(string, "")<br/>    kms_key_arn      = optional(string, "")<br/>  })</pre> | <pre>{<br/>  "kms_key_arn": "",<br/>  "logs_bucket_name": ""<br/>}</pre> | no |
-| <a name="input_usernames"></a> [usernames](#input\_usernames) | A map of usernames for various IAM users | <pre>object({<br/>    account_id        = optional(string, "")<br/>    preview_publisher = optional(string, "eks-preview-publisher")<br/>    terraform         = optional(string, "terraform-access")<br/>    build_publisher   = optional(string, "build-publisher")<br/>  })</pre> | `{}` | no |
+| <a name="input_ssm_session_manager"></a> [ssm\_session\_manager](#input\_ssm\_session\_manager) | (Optional) SSM Session Manager settings. Default: {}. | <pre>object({<br/>    logs_bucket_name = optional(string, "")<br/>    kms_key_arn      = optional(string, "")<br/>  })</pre> | <pre>{<br/>  "kms_key_arn": "",<br/>  "logs_bucket_name": ""<br/>}</pre> | no |
+| <a name="input_usernames"></a> [usernames](#input\_usernames) | (Optional) IAM user names trusted by the publisher roles. Default: {}. | <pre>object({<br/>    account_id        = optional(string, "")<br/>    preview_publisher = optional(string, "eks-preview-publisher")<br/>    terraform         = optional(string, "terraform-access")<br/>    build_publisher   = optional(string, "build-publisher")<br/>  })</pre> | `{}` | no |
 
 ## Outputs
 
 | Name | Description |
-|------|-------------|
-| <a name="output_iam_policies"></a> [iam\_policies](#output\_iam\_policies) | n/a |
-| <a name="output_iam_roles"></a> [iam\_roles](#output\_iam\_roles) | n/a |
-| <a name="output_service_linked_roles"></a> [service\_linked\_roles](#output\_service\_linked\_roles) | n/a |
+| ---- | ----------- |
+| <a name="output_iam_policies"></a> [iam\_policies](#output\_iam\_policies) | IAM managed policies created by the blueprint, as returned by the iam-roles-policies module. |
+| <a name="output_iam_roles"></a> [iam\_roles](#output\_iam\_roles) | IAM roles created by the blueprint, as returned by the iam-roles-policies module. |
+| <a name="output_service_linked_roles"></a> [service\_linked\_roles](#output\_service\_linked\_roles) | Service-linked roles created from the service\_linked\_roles input. |
 
 
 

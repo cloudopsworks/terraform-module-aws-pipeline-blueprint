@@ -1,5 +1,5 @@
 ##
-# (c) 2021-2025
+# (c) 2021-2026
 #     Cloud Ops Works LLC - https://cloudops.works/
 #     Find us on:
 #       GitHub: https://github.com/cloudopsworks
@@ -7,13 +7,17 @@
 #     Distributed Under Apache v2.0 License
 #
 
-# usernames:
-#   account_id: ""                   # (Optional) The AWS account ID. Default: ""
-#   preview_publisher: "eks-preview-publisher" # (Optional) The username for the preview publisher. Default: "eks-preview-publisher"
-#   terraform: "terraform-access"    # (Optional) The username for Terraform access. Default: "terraform-access"
-#   build_publisher: "build-publisher" # (Optional) The username for the build publisher. Default: "build-publisher"
+## IAM users trusted by the publisher roles.
+# When account_id is empty the users are looked up in the current account,
+# otherwise the role trust policies point to the users in the given account (the HUB account).
+#
+# usernames:                                          # (Optional) IAM user names trusted by the publisher roles. Default: {}.
+#   account_id: ""                                    # (Optional) AWS account ID that owns the users; empty means the current account. Default: "".
+#   preview_publisher: "eks-preview-publisher"        # (Optional) User assuming the EKS preview publisher role. Default: "eks-preview-publisher".
+#   terraform: "terraform-access"                     # (Optional) User assuming the Terraform, EKS, Lambda, Beanstalk, Device Farm and S3 publisher roles. Default: "terraform-access".
+#   build_publisher: "build-publisher"                # (Optional) User assuming the build publisher role. Default: "build-publisher".
 variable "usernames" {
-  description = "A map of usernames for various IAM users"
+  description = "(Optional) IAM user names trusted by the publisher roles. Default: {}."
   type = object({
     account_id        = optional(string, "")
     preview_publisher = optional(string, "eks-preview-publisher")
@@ -23,27 +27,33 @@ variable "usernames" {
   default = {}
 }
 
-# lambda_bucket_name: ""             # (Optional) The name of the S3 bucket for Lambda functions. Default: ""
+## Lambda publisher role.
+# Setting a bucket name creates the Lambda publisher role with access to that existing S3 bucket.
+#
+# lambda_bucket_name: ""                              # (Optional) Existing S3 bucket holding Lambda deployment packages; empty skips the Lambda publisher role. Default: "".
 variable "lambda_bucket_name" {
-  description = "The name of the S3 bucket for Lambda functions"
+  description = "(Optional) Existing S3 bucket for Lambda deployment packages; empty skips the Lambda publisher role. Default: \"\"."
   type        = string
   default     = ""
 }
 
-# apideploy_bucket_name: ""          # (Optional) The name of the S3 bucket for API deployment Lambda functions. Default: ""
+# apideploy_bucket_name: ""                           # (Optional) Existing S3 bucket for API Gateway deployment artifacts. Default: "".
 variable "apideploy_bucket_name" {
-  description = "The name of the S3 bucket for API deployment Lambda functions"
+  description = "(Optional) Existing S3 bucket for API Gateway deployment artifacts. Default: \"\"."
   type        = string
   default     = ""
 }
 
-# beanstalk:
-#   bucket_name: ""                  # (Optional) Elastic Beanstalk bucket name. Default: ""
-#   service_role_name: "aws-elasticbeanstalk-service-role" # (Optional) Elastic Beanstalk service role name. Default: "aws-elasticbeanstalk-service-role"
-#   additional_buckets: []           # (Optional) List of additional S3 buckets for Beanstalk. Default: []
-#   additional_pass_roles: []        # (Optional) List of additional IAM roles to pass to Beanstalk. Default: []
+## Elastic Beanstalk publisher role.
+# The role is created only when both bucket_name and service_role_name are set.
+#
+# beanstalk:                                          # (Optional) Elastic Beanstalk publisher settings. Default: {}.
+#   bucket_name: ""                                   # (Optional) Existing S3 bucket for Beanstalk application versions; empty skips the role. Default: "".
+#   service_role_name: "aws-elasticbeanstalk-service-role" # (Optional) Existing Beanstalk service role name. Default: "aws-elasticbeanstalk-service-role".
+#   additional_buckets: []                            # (Optional) Extra S3 bucket names the publisher can access. Default: [].
+#   additional_pass_roles: []                         # (Optional) Extra IAM role ARNs the publisher can pass to Beanstalk. Default: [].
 variable "beanstalk" {
-  description = "Elastic Beanstalk configuration"
+  description = "(Optional) Elastic Beanstalk publisher settings. Default: {}."
   type = object({
     bucket_name           = optional(string, "")
     service_role_name     = optional(string, "aws-elasticbeanstalk-service-role")
@@ -53,14 +63,18 @@ variable "beanstalk" {
   default = {}
 }
 
-# argocd:
-#   namespace: "argocd"              # (Optional) ArgoCD namespace. Default: "argocd"
-#   cluster_name: ""                 # (Optional) ArgoCD cluster name. Default: ""
-#   controller_serviceaccount_name: "argocd-application-controller" # (Optional) ArgoCD controller service account name. Default: "argocd-application-controller"
-#   server_serviceaccount_name: "argocd-server" # (Optional) ArgoCD server service account name. Default: "argocd-server"
-#   role_arns: []                    # (Optional) List of role ARNs for ArgoCD. Default: []
+## ArgoCD management roles.
+# On the HUB with eks.enabled, a role is created for the ArgoCD service accounts (IRSA).
+# On a spoke, a role is created when role_arns lists the HUB ArgoCD roles allowed to assume it.
+#
+# argocd:                                             # (Optional) ArgoCD role settings. Default: {}.
+#   namespace: "argocd"                               # (Optional) Kubernetes namespace where ArgoCD runs. Default: "argocd".
+#   cluster_name: ""                                  # (Optional) EKS cluster name hosting ArgoCD. Default: "".
+#   controller_serviceaccount_name: "argocd-application-controller" # (Optional) ArgoCD application controller service account. Default: "argocd-application-controller".
+#   server_serviceaccount_name: "argocd-server"       # (Optional) ArgoCD server service account. Default: "argocd-server".
+#   role_arns: []                                     # (Optional) HUB ArgoCD role ARNs trusted by the spoke role. Default: [].
 variable "argocd" {
-  description = "ArgoCD configuration"
+  description = "(Optional) ArgoCD role settings. Default: {}."
   type = object({
     namespace                      = optional(string, "argocd")
     cluster_name                   = optional(string, "")
@@ -71,11 +85,15 @@ variable "argocd" {
   default = {}
 }
 
-# dns_manager:
-#   enabled: false                   # (Optional) Enable DNS Manager. Default: false
-#   role_arns: []                    # (Optional) List of role ARNs for DNS Manager. Default: []
+## DNS manager role.
+# On the HUB, enabled creates the DNS manager role trusted by role_arns.
+# On a spoke, role_arns grants AssumeRole to the HUB DNS manager role.
+#
+# dns_manager:                                        # (Optional) DNS manager settings. Default: {}.
+#   enabled: false                                    # (Optional) Create the DNS manager role on the HUB. Default: false.
+#   role_arns: []                                     # (Optional) Role ARNs for the DNS manager trust or AssumeRole grant. Default: [].
 variable "dns_manager" {
-  description = "DNS Manager configuration"
+  description = "(Optional) DNS manager settings. Default: {}."
   type = object({
     enabled   = optional(bool, false)
     role_arns = optional(list(string), [])
@@ -83,11 +101,14 @@ variable "dns_manager" {
   default = {}
 }
 
-# ssm_session_manager:
-#   logs_bucket_name: ""             # (Optional) S3 bucket name for SSM Session Manager logs. Default: ""
-#   kms_key_arn: ""                  # (Optional) KMS key ARN for SSM Session Manager. Default: ""
+## SSM Session Manager encryption policy.
+# Setting logs_bucket_name creates a policy granting access to the logs bucket and the KMS key.
+#
+# ssm_session_manager:                                # (Optional) SSM Session Manager settings. Default: {}.
+#   logs_bucket_name: ""                              # (Optional) Existing S3 bucket for session logs; empty skips the policy. Default: "".
+#   kms_key_arn: ""                                   # (Optional) KMS key ARN used to encrypt sessions. Default: "".
 variable "ssm_session_manager" {
-  description = "SSM Session Manager configuration"
+  description = "(Optional) SSM Session Manager settings. Default: {}."
   type = object({
     logs_bucket_name = optional(string, "")
     kms_key_arn      = optional(string, "")
@@ -98,20 +119,24 @@ variable "ssm_session_manager" {
   }
 }
 
-# dms_enabled: false                 # (Optional) Flag to enable DMS (Database Migration Service) resources. Default: false
+# dms_enabled: false                                  # (Optional) Create the DMS secrets reader and data migrations roles. Default: false.
 variable "dms_enabled" {
-  description = "Flag to enable DMS (Database Migration Service) resources"
+  description = "(Optional) Create the DMS (Database Migration Service) roles. Default: false."
   type        = bool
   default     = false
 }
 
-# eks:
-#   enabled: false                   # (Optional) Enable EKS cluster configuration. Default: false
-#   clusters:                        # (Optional) List of EKS clusters configuration. Default: []
-#     - name: "my-cluster"           # (Required) EKS cluster name.
-#       excluded: false              # (Optional) Exclude this cluster. Default: false
+## EKS publisher role.
+# enabled creates the EKS publisher role; it is also required for the HUB ArgoCD and Hoop roles.
+# Each cluster in the list must exist and have an IAM OIDC provider.
+#
+# eks:                                                # (Optional) EKS settings. Default: {}.
+#   enabled: false                                    # (Optional) Create the EKS publisher role. Default: false.
+#   clusters:                                         # (Optional) EKS clusters the roles are bound to. Default: [].
+#     - name: "my-cluster"                            # (Required) EKS cluster name.
+#       excluded: false                               # (Optional) Exclude this cluster. Default: false.
 variable "eks" {
-  description = "The EKS cluster configuration"
+  description = "(Optional) EKS settings. Default: {}."
   type = object({
     enabled = optional(bool, false)
     clusters = optional(list(
@@ -124,20 +149,25 @@ variable "eks" {
   default = {}
 }
 
+# s3:                                                 # (Optional) S3 static content publisher settings. Default: {}.
+#   enabled: false                                    # (Optional) Intended switch for the S3 static content publisher role; currently not honored, the role is always created. Default: false.
 variable "s3" {
-  description = "The S3 configuration"
+  description = "(Optional) S3 static content publisher settings. Default: {}."
   type = object({
     enabled = optional(bool, false)
   })
   default = {}
 }
 
-# hoop:
-#   enabled: false                   # (Optional) Enable Hoop configuration. Default: false
-#   namespace: "hoopagent"           # (Optional) Hoop namespace. Default: "hoopagent"
-#   serviceaccount_name: "hoopagent" # (Optional) Hoop service account name. Default: "hoopagent"
+## Hoop agent role.
+# Created only when both eks.enabled and hoop.enabled are true.
+#
+# hoop:                                               # (Optional) Hoop agent settings. Default: {}.
+#   enabled: false                                    # (Optional) Create the Hoop agent role. Default: false.
+#   namespace: "hoopagent"                            # (Optional) Kubernetes namespace of the Hoop agent. Default: "hoopagent".
+#   serviceaccount_name: "hoopagent"                  # (Optional) Hoop agent service account. Default: "hoopagent".
 variable "hoop" {
-  description = "The Hoop configuration"
+  description = "(Optional) Hoop agent settings. Default: {}."
   type = object({
     enabled             = optional(bool, false)
     namespace           = optional(string, "hoopagent")
@@ -146,45 +176,48 @@ variable "hoop" {
   default = {}
 }
 
-# secrets_manager_arns: []           # (Optional) A list of ARNs for Secrets Manager secrets. Default: []
+# secrets_manager_arns: []                            # (Optional) Secrets Manager secret ARNs readable by the database secrets policy; empty skips it. Default: [].
 variable "secrets_manager_arns" {
-  description = "A list of ARNs for Secrets Manager secrets"
+  description = "(Optional) Secrets Manager secret ARNs for the database secrets policy. Default: []."
   type        = list(string)
   default     = []
 }
 
-# lambda_pass_role_arns: []          # (Optional) A list of ARNs for Lambda pass roles. Default: []
+# lambda_pass_role_arns: []                           # (Optional) IAM role ARNs the Lambda publisher can pass to functions. Default: [].
 variable "lambda_pass_role_arns" {
-  description = "A list of ARNs for Lambda pass roles"
+  description = "(Optional) IAM role ARNs the Lambda publisher can pass. Default: []."
   type        = list(string)
   default     = []
 }
 
-# service_linked_roles: []           # (Optional) A list of service-linked roles to create. Default: []
+# service_linked_roles: []                            # (Optional) AWS service names to create service-linked roles for, e.g. "elasticbeanstalk.amazonaws.com". Default: [].
 variable "service_linked_roles" {
-  description = "A list of service-linked roles to create"
+  description = "(Optional) AWS service names to create service-linked roles for. Default: []."
   type        = list(string)
   default     = []
 }
 
-# groups:
-#   preview_publisher:               # (Optional) Preview publisher group settings.
-#     name: "eks-preview-publisher"  # (Required) Group name.
-#     roles:                         # (Required) List of roles for the group.
-#       - account_id: "123456789012" # (Required) AWS Account ID.
-#         role_names: ["role1"]      # (Required) List of role names.
-#   terraform:                       # (Optional) Terraform access group settings.
-#     name: "terraform-access"       # (Required) Group name.
-#     roles:                         # (Required) List of roles for the group.
-#       - account_id: "123456789012" # (Required) AWS Account ID.
-#         role_names: ["role1"]      # (Required) List of role names.
-#   build_publisher:                 # (Optional) Build publisher group settings.
-#     name: "terraform-access"       # (Required) Group name.
-#     roles:                         # (Required) List of roles for the group.
-#       - account_id: "123456789012" # (Required) AWS Account ID.
-#         role_names: ["role1"]      # (Required) List of role names.
+## IAM groups for the publisher users.
+# Created on the HUB only. Each group is allowed to assume the listed roles in the listed accounts.
+#
+# groups:                                             # (Optional) Publisher group settings. Default: {}.
+#   preview_publisher:                                # (Optional) Preview publisher group. Default: name "eks-preview-publisher", no roles.
+#     name: "eks-preview-publisher"                   # (Required) Group name.
+#     roles:                                          # (Required) Roles the group can assume.
+#       - account_id: "123456789012"                  # (Required) AWS account ID of the roles.
+#         role_names: ["role1"]                       # (Required) Role names in that account.
+#   terraform:                                        # (Optional) Terraform access group. Default: name "terraform-access", no roles.
+#     name: "terraform-access"                        # (Required) Group name.
+#     roles:                                          # (Required) Roles the group can assume.
+#       - account_id: "123456789012"                  # (Required) AWS account ID of the roles.
+#         role_names: ["role1"]                       # (Required) Role names in that account.
+#   build_publisher:                                  # (Optional) Build publisher group. Default: name "terraform-access", no roles.
+#     name: "build-publisher"                         # (Required) Group name.
+#     roles:                                          # (Required) Roles the group can assume.
+#       - account_id: "123456789012"                  # (Required) AWS account ID of the roles.
+#         role_names: ["role1"]                       # (Required) Role names in that account.
 variable "groups" {
-  description = "Group Settings configuration"
+  description = "(Optional) Publisher group settings, applied on the HUB only. Default: {}."
   type = object({
     preview_publisher = optional(object({
       name = string
@@ -220,9 +253,9 @@ variable "groups" {
   default = {}
 }
 
-# device_farm_enabled: false         # (Optional) Flag to enable Device Farm resources. Default: false
+# device_farm_enabled: false                          # (Optional) Create the Device Farm publisher role. Default: false.
 variable "device_farm_enabled" {
-  description = "Flag to enable Device Farm resources"
+  description = "(Optional) Create the Device Farm publisher role. Default: false."
   type        = bool
   default     = false
 }
