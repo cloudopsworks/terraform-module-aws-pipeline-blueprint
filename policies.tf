@@ -125,6 +125,9 @@ locals {
         {
           actions = [
             "elasticloadbalancing:DescribeLoadBalancers",
+            "elasticloadbalancing:DescribeLoadBalancerAttributes",
+            "elasticloadbalancing:DescribeListeners",
+            "elasticloadbalancing:DescribeTags",
           ]
           effect = "Allow"
           resources = [
