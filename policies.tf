@@ -122,6 +122,16 @@ locals {
           ]
           sid = "IAMRead"
         },
+        {
+          actions = [
+            "elasticloadbalancing:DescribeLoadBalancers",
+          ]
+          effect = "Allow"
+          resources = [
+            "*",
+          ]
+          sid = "VPCLinkLBAccess"
+        },
         ],
         var.apideploy_bucket_name != "" ? [
           {
