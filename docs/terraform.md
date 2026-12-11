@@ -16,7 +16,7 @@
 | Name | Source | Version |
 | ---- | ------ | ------- |
 | <a name="module_blueprint"></a> [blueprint](#module\_blueprint) | git::https://github.com/cloudopsworks/terraform-module-aws-iam-roles-policies.git// | v1.2.6 |
-| <a name="module_blueprint-users"></a> [blueprint-users](#module\_blueprint-users) | git::https://github.com/cloudopsworks/terraform-module-aws-iam-user-groups.git// | v1.5.0 |
+| <a name="module_blueprint-users"></a> [blueprint-users](#module\_blueprint-users) | git::https://github.com/cloudopsworks/terraform-module-aws-iam-user-groups.git// | v1.6.0 |
 | <a name="module_tags"></a> [tags](#module\_tags) | cloudopsworks/tags/local | 1.0.10 |
 
 ## Resources

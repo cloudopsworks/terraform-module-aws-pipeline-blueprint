@@ -89,7 +89,7 @@ locals {
 
 module "blueprint-users" {
   count      = var.is_hub ? 1 : 0
-  source     = "git::https://github.com/cloudopsworks/terraform-module-aws-iam-user-groups.git//?ref=v1.5.0"
+  source     = "git::https://github.com/cloudopsworks/terraform-module-aws-iam-user-groups.git//?ref=v1.6.0"
   is_hub     = var.is_hub
   org        = var.org
   groups     = local.groups
